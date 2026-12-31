@@ -84,3 +84,7 @@ The Rust tests cover date validation, task validation, and the storage lifecycle
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## AI assistance
+
+AI tools were used for some parts of this repository, including documentation or code. I apologize for not making that clear earlier.
