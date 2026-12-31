@@ -25,6 +25,7 @@
         <button class="nav active" data-view="all"><svg><use href="#i-grid"/></svg><span>Overview</span><b id="count-all">0</b></button>
         <button class="nav" data-view="today"><svg><use href="#i-sun"/></svg><span>Today</span><b id="count-today">0</b></button>
         <button class="nav" data-view="upcoming"><svg><use href="#i-calendar"/></svg><span>Upcoming</span><b id="count-upcoming">0</b></button>
+        <button class="nav" data-view="calendar"><svg><use href="#i-calendar"/></svg><span>Calendar</span></button>
         <button class="nav" data-view="done"><svg><use href="#i-check"/></svg><span>Completed</span><b id="count-done">0</b></button>
       </nav>
       <div class="sidebar-foot"><span class="dot"></span> Local workspace <small>Saved on this device</small></div>
@@ -41,7 +42,7 @@
         <article class="stat"><span class="stat-label">Completed</span><strong id="stat-done">0</strong><small>Tasks finished</small></article>
         <article class="stat progress"><span class="stat-label">Progress</span><strong id="stat-progress">0%</strong><div class="track"><div id="progress-bar"></div></div></article>
       </section>
-      <section class="board">
+      <section class="board" id="board">
         <div class="board-head"><div><p class="eyebrow">TASK BOARD</p><h2 id="board-title">All tasks</h2></div>
           <label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search tasks" aria-label="Search tasks"></label>
         </div>
@@ -50,6 +51,18 @@
         </div>
         <div id="tasks" class="tasks" aria-live="polite"></div>
         <div id="empty" class="empty" hidden><div class="empty-icon"><svg><use href="#i-check"/></svg></div><h3 id="empty-title">Your board is clear</h3><p id="empty-text">Create a task to get started, or explore with sample tasks.</p><button class="secondary" id="sample">Add sample tasks</button></div>
+      </section>
+      <section class="board calendar" id="calendar" hidden>
+        <div class="board-head">
+          <div><p class="eyebrow">MONTHLY PLANNER</p><h2 id="month-title"></h2></div>
+          <div class="calendar-controls">
+            <button class="secondary" id="cal-today">Today</button>
+            <button class="secondary" id="cal-prev" aria-label="Previous month">‹</button>
+            <button class="secondary" id="cal-next" aria-label="Next month">›</button>
+          </div>
+        </div>
+        <p class="calendar-hint">Select a day to add a task, or select a task to edit it.</p>
+        <div class="calendar-scroll"><div class="calendar-grid" id="calendar-grid"></div></div>
       </section>
       <footer>Dayboard <span>·</span> A calmer way to plan</footer>
     </main>
@@ -61,6 +74,8 @@
       <label>Notes<textarea id="notes" maxlength="4000" rows="3" placeholder="Add details (optional)"></textarea></label>
       <div class="form-row"><label>Priority<select id="priority"><option value="low">Low</option><option value="normal" selected>Normal</option><option value="high">High</option></select></label>
       <label>Due date<input id="due" type="date"></label></div>
+      <label>Repeat<select id="recurrence"><option value="none">Does not repeat</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></label>
+      <p class="calendar-hint" id="repeat-hint" hidden>Completing this task creates its next occurrence.</p>
       <p class="form-error" id="form-error" role="alert"></p>
       <div class="actions"><button type="button" class="danger" id="delete" hidden>Delete</button><button type="button" class="secondary" id="cancel">Cancel</button><button class="primary" type="submit">Save task</button></div>
     </form>

@@ -1,11 +1,13 @@
 const $ = id => document.getElementById(id);
 let tasks = [], view = 'all', priority = 'all', editing = null, toastTimer;
-const titles = {all:'Overview', today:'Today', upcoming:'Upcoming', done:'Completed'};
+let calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+const titles = {all:'Overview', today:'Today', upcoming:'Upcoming', done:'Completed', calendar:'Calendar'};
 const subtitles = {
   all:'A clear view of everything on your plate.',
   today:'Tasks scheduled for today, plus overdue work.',
   upcoming:'A look at what is coming next.',
-  done:'A record of everything you have finished.'
+  done:'A record of everything you have finished.',
+  calendar:'See your scheduled tasks by month.'
 };
 const localDate = (d = new Date()) => [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
 const offsetDate = n => { const d = new Date(); d.setDate(d.getDate()+n); return localDate(d); };
@@ -36,7 +38,7 @@ function el(tag, cls, text) {
   return node;
 }
 function taskInput(t, changes = {}) {
-  return {title:t.title, notes:t.notes, priority:t.priority, due:t.due, done:t.done, ...changes};
+  return {title:t.title, notes:t.notes, priority:t.priority, due:t.due, done:t.done, recurrence:t.recurrence || 'none', ...changes};
 }
 async function reload() {
   tasks = await api('');
@@ -61,6 +63,9 @@ function render() {
   $('page-title').textContent = titles[view];
   $('subtitle').textContent = subtitles[view];
   $('board-title').textContent = view === 'all' ? 'All tasks' : titles[view]+' tasks';
+  $('board').hidden = view === 'calendar';
+  $('calendar').hidden = view !== 'calendar';
+  if (view === 'calendar') renderCalendar();
   document.querySelectorAll('.nav').forEach(b => {
     b.classList.toggle('active', b.dataset.view === view);
     b.setAttribute('aria-current', b.dataset.view === view ? 'page' : 'false');
@@ -92,7 +97,7 @@ function taskRow(t) {
     check.disabled = true;
     try {
       await api('/'+t.id,{method:'PUT',body:JSON.stringify(taskInput(t,{done:check.checked}))});
-      await reload(); toast(check.checked ? 'Task completed' : 'Task reopened');
+      await reload(); toast(check.checked ? (t.recurrence && t.recurrence !== 'none' ? 'Task completed · next occurrence created' : 'Task completed') : 'Task reopened');
     } catch (e) {check.checked = t.done; toast(e.message);}
     finally {check.disabled = false;}
   };
@@ -102,6 +107,7 @@ function taskRow(t) {
   const meta = el('div','meta');
   meta.append(el('span','badge '+t.priority,t.priority[0].toUpperCase()+t.priority.slice(1)));
   if (t.due) meta.append(el('span',overdue(t)?'overdue':'', (overdue(t)?'Overdue · ':'Due · ')+prettyDate(t.due)));
+  if (t.recurrence && t.recurrence !== 'none') meta.append(el('span','repeat-tag','↻ '+t.recurrence));
   body.append(meta);
   const edit = el('button','edit','Edit');
   edit.setAttribute('aria-label','Edit '+t.title);
@@ -109,13 +115,15 @@ function taskRow(t) {
   card.append(check,body,edit);
   return card;
 }
-function openEditor(t = null) {
+function openEditor(t = null, due = null) {
   editing = t ? t.id : null;
   $('editor-title').textContent = t ? 'Edit task' : 'New task';
   $('title').value = t?.title || '';
   $('notes').value = t?.notes || '';
   $('priority').value = t?.priority || 'normal';
-  $('due').value = t?.due || '';
+  $('due').value = t?.due || due || '';
+  $('recurrence').value = t?.recurrence || 'none';
+  updateRepeat();
   $('delete').hidden = !t;
   $('delete').textContent = 'Delete';
   $('form-error').textContent = '';
@@ -127,7 +135,7 @@ $('task-form').onsubmit = async e => {
   e.preventDefault();
   const existing = tasks.find(t => t.id === editing);
   const body = {title:$('title').value,notes:$('notes').value,priority:$('priority').value,
-    due:$('due').value || null,done:existing?.done || false};
+    due:$('due').value || null,done:existing?.done || false,recurrence:$('recurrence').value};
   const submit = e.submitter;
   if (submit) submit.disabled = true;
   try {
@@ -148,6 +156,56 @@ $('delete').onclick = async () => {
   } catch (e) { $('form-error').textContent = e.message; }
 };
 $('new-task').onclick = () => openEditor();
+function updateRepeat() {
+  const repeats = $('recurrence').value !== 'none';
+  $('due').required = repeats;
+  $('repeat-hint').hidden = !repeats;
+}
+$('recurrence').onchange = updateRepeat;
+
+function renderCalendar() {
+  const year = calendarMonth.getFullYear(), month = calendarMonth.getMonth();
+  $('month-title').textContent = new Intl.DateTimeFormat(undefined,{month:'long',year:'numeric'}).format(calendarMonth);
+  const grid = $('calendar-grid');
+  grid.replaceChildren();
+  for (const name of ['Mon','Tue','Wed','Thu','Fri','Sat','Sun']) grid.append(el('div','weekday',name));
+  const offset = (calendarMonth.getDay()+6)%7;
+  const days = new Date(year,month+1,0).getDate();
+  const cells = Math.ceil((offset+days)/7)*7;
+  const byDate = new Map();
+  for (const task of tasks) {
+    if (!task.due) continue;
+    if (!byDate.has(task.due)) byDate.set(task.due,[]);
+    byDate.get(task.due).push(task);
+  }
+  for (let i=0;i<cells;i++) {
+    const date = new Date(year,month,i-offset+1);
+    const key = localDate(date);
+    const cell = el('div','calendar-day'+(date.getMonth()!==month?' outside':'')+(key===localDate()?' current':''));
+    const add = el('button','day-number',String(date.getDate()));
+    add.setAttribute('aria-label','Add task on '+prettyDate(key));
+    add.onclick = () => openEditor(null,key);
+    cell.append(add);
+    for (const t of byDate.get(key) || []) {
+      const item = el('button','calendar-task '+t.priority+(t.done?' finished':''),t.title);
+      item.title = t.title;
+      item.onclick = () => openEditor(t);
+      cell.append(item);
+    }
+    grid.append(cell);
+  }
+}
+function changeMonth(offset) {
+  calendarMonth = new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()+offset,1);
+  renderCalendar();
+}
+$('cal-prev').onclick = () => changeMonth(-1);
+$('cal-next').onclick = () => changeMonth(1);
+$('cal-today').onclick = () => {
+  const now = new Date();
+  calendarMonth = new Date(now.getFullYear(),now.getMonth(),1);
+  renderCalendar();
+};
 $('close').onclick = $('cancel').onclick = closeEditor;
 $('editor').addEventListener('close', () => {editing = null;});
 document.querySelectorAll('.nav').forEach(b => b.onclick = () => {view = b.dataset.view; render();});

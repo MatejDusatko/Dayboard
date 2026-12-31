@@ -13,7 +13,8 @@ A responsive dashboard, a small Rust service, and SQLite storage.
 ## What you can do
 
 - Create, edit, complete, and delete tasks with notes, priorities, and due dates.
-- Switch between overview, today, upcoming, and completed views.
+- Switch between overview, today, upcoming, completed, and monthly calendar views.
+- Schedule daily, weekly, or monthly tasks. Completing one creates its next occurrence.
 - Search, filter by priority, and sort by date or priority.
 - Track open tasks and completion progress at a glance.
 - Add sample tasks to explore an empty workspace.
@@ -47,6 +48,14 @@ web/app.js               Dashboard interactions
 
 The web assets are embedded in the binary at build time. The server uses Axum and Tokio, with SQLite operations running on blocking worker threads. No separate database service or frontend build step is required.
 
+## Calendar and recurring tasks
+
+Open **Calendar** to browse months. Select a day number to create a task on that date, or select an existing task to edit it.
+
+Choose a repeat interval and a due date in the task editor. Completing a recurring task creates one successor based on its due date. Reopening and completing the same occurrence does not create another successor. Monthly tasks keep their original day of the month, using the last day when a month is shorter.
+
+Existing databases are upgraded automatically when the server starts. Existing tasks remain non-recurring until you edit them.
+
 ## API
 
 | Method | Route | Purpose |
@@ -64,11 +73,12 @@ Example task body:
   "notes": "Choose three priorities",
   "priority": "high",
   "due": "2027-01-04",
-  "done": false
+  "done": false,
+  "recurrence": "weekly"
 }
 ```
 
-Priority is `low`, `normal`, or `high`. The due date can be null. Titles are required and limited to 160 characters, while notes are limited to 4,000 characters.
+Recurrence is `none`, `daily`, `weekly`, or `monthly` and defaults to `none`. Recurring tasks require a due date. Priority is `low`, `normal`, or `high`. The due date can be null. Titles are required and limited to 160 characters, while notes are limited to 4,000 characters.
 
 ## Development
 
@@ -88,3 +98,4 @@ MIT. See [LICENSE](LICENSE).
 ## AI assistance
 
 AI tools were used for some parts of this repository, including documentation or code. I apologize for not making that clear earlier.
+

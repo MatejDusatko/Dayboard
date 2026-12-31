@@ -23,6 +23,7 @@ struct Task {
     priority: String,
     due: Option<String>,
     done: bool,
+    recurrence: String,
     created: i64,
 }
 
@@ -36,10 +37,26 @@ struct TaskInput {
     due: Option<String>,
     #[serde(default)]
     done: bool,
+    #[serde(default = "once")]
+    recurrence: String,
+}
+
+fn once() -> String {
+    "none".into()
 }
 
 fn normal() -> String {
     "normal".into()
+}
+
+fn month_days(y: u32, m: u32) -> u32 {
+    match m {
+        2 if y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400)) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => 0,
+    }
 }
 
 fn valid_date(s: &str) -> bool {
@@ -55,25 +72,49 @@ fn valid_date(s: &str) -> bool {
         return false;
     }
     let y: u32 = s[..4].parse().unwrap_or(0);
-    let m: usize = s[5..7].parse().unwrap_or(0);
+    let m: u32 = s[5..7].parse().unwrap_or(0);
     let d: u32 = s[8..].parse().unwrap_or(0);
-    let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
-    let days = [
-        0,
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    y > 0 && m > 0 && m <= 12 && d > 0 && d <= days[m]
+    y > 0 && d > 0 && d <= month_days(y, m)
+}
+
+fn next_date(date: &str, recurrence: &str, anchor: u32) -> Option<String> {
+    if !valid_date(date) {
+        return None;
+    }
+    let mut y: u32 = date[..4].parse().ok()?;
+    let mut m: u32 = date[5..7].parse().ok()?;
+    let mut d: u32 = date[8..].parse().ok()?;
+    match recurrence {
+        "monthly" => {
+            m += 1;
+            if m > 12 {
+                m = 1;
+                y += 1;
+            }
+            d = anchor.clamp(1, month_days(y, m));
+        }
+        "daily" | "weekly" => {
+            let count = if recurrence == "daily" { 1 } else { 7 };
+            for _ in 0..count {
+                d += 1;
+                if d > month_days(y, m) {
+                    d = 1;
+                    m += 1;
+                    if m > 12 {
+                        m = 1;
+                        y += 1;
+                    }
+                }
+            }
+        }
+        _ => return None,
+    }
+    (y <= 9999).then(|| format!("{y:04}-{m:02}-{d:02}"))
+}
+
+fn day_of_month(date: Option<&str>) -> Option<u32> {
+    date.filter(|d| valid_date(d))
+        .and_then(|d| d[8..].parse().ok())
 }
 
 impl TaskInput {
@@ -90,6 +131,15 @@ impl TaskInput {
         if self.due.as_deref().is_some_and(|s| !valid_date(s)) {
             return Err("Due date must be a valid YYYY-MM-DD date.");
         }
+        if !matches!(
+            self.recurrence.as_str(),
+            "none" | "daily" | "weekly" | "monthly"
+        ) {
+            return Err("Invalid recurrence.");
+        }
+        if self.recurrence != "none" && self.due.is_none() {
+            return Err("Recurring tasks need a due date.");
+        }
         Ok(())
     }
 }
@@ -97,11 +147,38 @@ impl TaskInput {
 fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
-      CREATE TABLE IF NOT EXISTS tasks (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, notes TEXT NOT NULL,
-        priority TEXT NOT NULL, due TEXT, done INTEGER NOT NULL, created INTEGER NOT NULL
-      );",
-    )
+         CREATE TABLE IF NOT EXISTS tasks (
+           id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, notes TEXT NOT NULL,
+           priority TEXT NOT NULL, due TEXT, done INTEGER NOT NULL, created INTEGER NOT NULL,
+           recurrence TEXT NOT NULL DEFAULT 'none', repeat_anchor INTEGER,
+           spawned INTEGER NOT NULL DEFAULT 0
+         );",
+    )?;
+    // Upgrade databases created by earlier releases without changing existing tasks.
+    let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
+    let columns = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    for (name, sql) in [
+        (
+            "recurrence",
+            "ALTER TABLE tasks ADD COLUMN recurrence TEXT NOT NULL DEFAULT 'none'",
+        ),
+        (
+            "repeat_anchor",
+            "ALTER TABLE tasks ADD COLUMN repeat_anchor INTEGER",
+        ),
+        (
+            "spawned",
+            "ALTER TABLE tasks ADD COLUMN spawned INTEGER NOT NULL DEFAULT 0",
+        ),
+    ] {
+        if !columns.iter().any(|c| c == name) {
+            conn.execute_batch(sql)?;
+        }
+    }
+    Ok(())
 }
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
@@ -113,12 +190,13 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         due: r.get(4)?,
         done: r.get(5)?,
         created: r.get(6)?,
+        recurrence: r.get(7)?,
     })
 }
 
 fn list(conn: &Connection) -> rusqlite::Result<Vec<Task>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id,title,notes,priority,due,done,created FROM tasks ORDER BY id DESC",
+        "SELECT id,title,notes,priority,due,done,created,recurrence FROM tasks ORDER BY id DESC",
     )?;
     let rows = stmt.query_map([], row)?;
     rows.collect()
@@ -126,49 +204,76 @@ fn list(conn: &Connection) -> rusqlite::Result<Vec<Task>> {
 
 fn find(conn: &Connection, id: i64) -> rusqlite::Result<Task> {
     conn.query_row(
-        "SELECT id,title,notes,priority,due,done,created FROM tasks WHERE id=?1",
+        "SELECT id,title,notes,priority,due,done,created,recurrence FROM tasks WHERE id=?1",
         [id],
         row,
     )
 }
 
 fn save(conn: &Connection, id: Option<i64>, input: TaskInput) -> rusqlite::Result<Task> {
+    let tx = conn.unchecked_transaction()?;
     let title = input.title.trim();
+    let anchor = day_of_month(input.due.as_deref());
     let id = if let Some(id) = id {
-        let n = conn.execute(
-            "UPDATE tasks SET title=?1,notes=?2,priority=?3,due=?4,done=?5 WHERE id=?6",
-            params![
-                title,
-                input.notes,
-                input.priority,
-                input.due,
-                input.done,
-                id
-            ],
+        let old = find(&tx, id)?;
+        let (old_anchor, spawned): (Option<u32>, bool) = tx.query_row(
+            "SELECT repeat_anchor,spawned FROM tasks WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if n == 0 {
-            return Err(rusqlite::Error::QueryReturnedNoRows);
+        let anchor = if old.due == input.due && old.recurrence == input.recurrence {
+            old_anchor.or(anchor)
+        } else {
+            anchor
+        };
+        tx.execute(
+            "UPDATE tasks SET title=?1,notes=?2,priority=?3,due=?4,done=?5,recurrence=?6,repeat_anchor=?7 WHERE id=?8",
+            params![title,input.notes,input.priority,input.due,input.done,input.recurrence,anchor,id],
+        )?;
+        // Generate one successor per occurrence, even if it is reopened and completed again.
+        if !old.done && input.done && !spawned && input.recurrence != "none" {
+            if let Some(next) = input
+                .due
+                .as_deref()
+                .and_then(|d| next_date(d, &input.recurrence, anchor.unwrap_or(1)))
+            {
+                let now = timestamp();
+                tx.execute(
+                    "INSERT INTO tasks(title,notes,priority,due,done,created,recurrence,repeat_anchor)
+                     VALUES (?1,?2,?3,?4,0,?5,?6,?7)",
+                    params![title,input.notes,input.priority,next,now,input.recurrence,anchor],
+                )?;
+                tx.execute("UPDATE tasks SET spawned=1 WHERE id=?1", [id])?;
+            }
         }
         id
     } else {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as i64;
-        conn.execute(
-            "INSERT INTO tasks(title,notes,priority,due,done,created) VALUES (?1,?2,?3,?4,?5,?6)",
+        tx.execute(
+            "INSERT INTO tasks(title,notes,priority,due,done,created,recurrence,repeat_anchor)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
                 title,
                 input.notes,
                 input.priority,
                 input.due,
                 input.done,
-                now
+                timestamp(),
+                input.recurrence,
+                anchor
             ],
         )?;
-        conn.last_insert_rowid()
+        tx.last_insert_rowid()
     };
-    find(conn, id)
+    let task = find(&tx, id)?;
+    tx.commit()?;
+    Ok(task)
+}
+
+fn timestamp() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 fn error(status: StatusCode, message: &str) -> Response {
@@ -285,6 +390,7 @@ mod tests {
             priority: "high".into(),
             due: Some("2028-02-29".into()),
             done: false,
+            recurrence: "none".into(),
         }
     }
     #[test]
@@ -381,5 +487,82 @@ mod tests {
             .unwrap();
         let body = to_bytes(response.into_body(), 4096).await.unwrap();
         assert_eq!(&body[..], b"[]");
+    }
+    #[test]
+    fn recurring_dates_keep_monthly_anchor() {
+        assert_eq!(
+            next_date("2028-01-31", "monthly", 31).as_deref(),
+            Some("2028-02-29")
+        );
+        assert_eq!(
+            next_date("2028-02-29", "monthly", 31).as_deref(),
+            Some("2028-03-31")
+        );
+        assert_eq!(
+            next_date("2027-12-29", "weekly", 29).as_deref(),
+            Some("2028-01-05")
+        );
+        assert_eq!(
+            next_date("2028-02-28", "daily", 28).as_deref(),
+            Some("2028-02-29")
+        );
+    }
+
+    #[test]
+    fn recurring_completion_creates_one_successor() {
+        let c = Connection::open_in_memory().unwrap();
+        init(&c).unwrap();
+        let mut i = input();
+        i.due = Some("2027-01-31".into());
+        i.recurrence = "monthly".into();
+        let first = save(&c, None, i).unwrap();
+        let mut complete = input();
+        complete.due = Some("2027-01-31".into());
+        complete.recurrence = "monthly".into();
+        complete.done = true;
+        save(&c, Some(first.id), complete).unwrap();
+        let tasks = list(&c).unwrap();
+        assert_eq!(tasks.len(), 2);
+        let next = &tasks[0];
+        assert_eq!(next.due.as_deref(), Some("2027-02-28"));
+        let mut feb = input();
+        feb.due = next.due.clone();
+        feb.recurrence = "monthly".into();
+        feb.done = true;
+        save(&c, Some(next.id), feb).unwrap();
+        assert_eq!(list(&c).unwrap()[0].due.as_deref(), Some("2027-03-31"));
+        let mut reopen = input();
+        reopen.due = Some("2027-01-31".into());
+        reopen.recurrence = "monthly".into();
+        save(&c, Some(first.id), reopen).unwrap();
+        let mut again = input();
+        again.due = Some("2027-01-31".into());
+        again.recurrence = "monthly".into();
+        again.done = true;
+        save(&c, Some(first.id), again).unwrap();
+        assert_eq!(list(&c).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn upgrades_older_database() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, notes TEXT NOT NULL,
+            priority TEXT NOT NULL, due TEXT, done INTEGER NOT NULL, created INTEGER NOT NULL);
+            INSERT INTO tasks(title,notes,priority,done,created) VALUES ('Existing','','normal',0,1);"
+        ).unwrap();
+        init(&c).unwrap();
+        init(&c).unwrap();
+        let tasks = list(&c).unwrap();
+        assert_eq!(tasks[0].title, "Existing");
+        assert_eq!(tasks[0].recurrence, "none");
+    }
+
+    #[test]
+    fn recurrence_requires_a_date() {
+        let mut i = input();
+        i.recurrence = "weekly".into();
+        i.due = None;
+        assert!(i.validate().is_err());
     }
 }
